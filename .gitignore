@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+*.user
+*.suo
+*.before-*
+refs/
+refs-emby4101/
+inspect/
+
+out/
+package/
+test/

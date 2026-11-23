@@ -1,0 +1,40 @@
+<div id="TorrServerEmbyPage"
+     data-role="page"
+     class="page"
+     data-controller="__plugin/TorrServerEmbyjs">
+
+    <div class="content-primary">
+        <h2>TorrServer Sync</h2>
+
+        <form id="TorrServerForm">
+            <div class="inputContainer">
+                <label class="inputLabel" for="Enabled">Включить синхронизацию</label>
+                <input id="Enabled" type="checkbox">
+            </div>
+
+            <div class="inputContainer">
+                <label class="inputLabel" for="TorrServerUrl">URL TorrServer</label>
+                <input id="TorrServerUrl" type="text" is="emby-input">
+            </div>
+
+            <div class="inputContainer">
+                <label class="inputLabel" for="FilmsPath">Каталог фильмов</label>
+                <input id="FilmsPath" type="text" is="emby-input">
+            </div>
+
+            <div class="inputContainer">
+                <label class="inputLabel" for="SeriesPath">Каталог сериалов</label>
+                <input id="SeriesPath" type="text" is="emby-input">
+            </div>
+
+            <div class="inputContainer">
+                <label class="inputLabel" for="SyncIntervalMinutes">Интервал (минуты)</label>
+                <input id="SyncIntervalMinutes" type="number" min="1" max="1440" is="emby-input">
+            </div>
+
+            <button type="submit" is="emby-button" class="raised button-submit">
+                <span>Сохранить</span>
+            </button>
+        </form>
+    </div>
+</div>
