@@ -107,19 +107,23 @@ public sealed class EmbyRemovalStore
 
     public int FilterPlan(MediaParseResult result)
     {
-        List<RemovedPath> removed;
-
         lock (StateLock)
-            removed = LoadState().RemovedPaths.ToList();
+        {
+            var state = LoadState();
+            var before = state.RemovedPaths.Count;
 
-        var paths = result.Planned.Keys
-            .Where(path => removed.Any(x => Matches(x, path)))
-            .ToList();
+            // Если путь снова появился в актуальном плане TorrServer,
+            // считаем это повторным добавлением и снимаем старую блокировку.
+            state.RemovedPaths.RemoveAll(removed =>
+                result.Planned.Keys.Any(path => Matches(removed, path)));
 
-        foreach (var path in paths)
-            result.Planned.Remove(path);
+            var restored = before - state.RemovedPaths.Count;
 
-        return paths.Count;
+            if (restored > 0)
+                SaveState(state);
+
+            return 0;
+        }
     }
 
     public async Task<int> ProcessAsync(
