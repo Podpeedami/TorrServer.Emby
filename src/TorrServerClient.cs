@@ -64,6 +64,47 @@ public sealed class TorrServerClient : IDisposable
             root.ToString()[..Math.Min(root.ToString().Length, 500)]);
     }
 
+    public async Task RemoveTorrentAsync(
+        string hash,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(hash) ||
+            hash.Length != 40 ||
+            !hash.All(Uri.IsHexDigit))
+            throw new ArgumentException("Некорректный InfoHash.", nameof(hash));
+
+        hash = hash.ToLowerInvariant();
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            action = "rem",
+            hash
+        });
+
+        using var content = new StringContent(
+            payload, Encoding.UTF8, "application/json");
+
+        using var response = await _http.PostAsync(
+            _baseUrl + "/torrents",
+            content,
+            cancellationToken);
+
+        response.EnsureSuccessStatusCode();
+
+        var torrents = await GetTorrentsAsync(cancellationToken);
+
+        var stillExists = torrents.Any(t =>
+            string.Equals(
+                GetString(t, "hash"),
+                hash,
+                StringComparison.OrdinalIgnoreCase));
+
+        if (stillExists)
+            throw new InvalidOperationException(
+                $"TorrServer не подтвердил удаление торрента {hash}. " +
+                "Возможно, включён режим ReadOnly.");
+    }
+
     public async Task<List<(string Name, string Url)>> GetPlaylistAsync(
         string hash,
         CancellationToken cancellationToken = default)

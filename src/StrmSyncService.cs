@@ -230,6 +230,10 @@ public static class StrmSyncService
             StrmManifestStore.Save(seriesManifest, seriesData);
         }
 
+        // Сохраняем также мигрированные InfoHash неизменённых записей.
+        StrmManifestStore.Save(filmsManifest, filmsData);
+        StrmManifestStore.Save(seriesManifest, seriesData);
+
         return new StrmSyncResult(
             created,
             updated,

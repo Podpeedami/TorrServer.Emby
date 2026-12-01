@@ -1,4 +1,5 @@
 using System.Threading;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 
 namespace TorrServer.Emby;
@@ -10,11 +11,18 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
     private readonly object _taskLock = new();
     private Timer? _timer;
     private Task? _activeTask;
+    private bool _subscribed;
 
     public void Run()
     {
         var plugin = TorrServerPlugin.Instance
             ?? throw new InvalidOperationException("TorrServerPlugin не инициализирован.");
+
+        Directory.CreateDirectory(plugin.DataFolderPath);
+
+        plugin.LibraryManager.ItemRemoved += OnItemRemoved;
+        plugin.LibraryManager.ItemAdded += OnItemAdded;
+        _subscribed = true;
 
         var minutes = Math.Clamp(plugin.Configuration.SyncIntervalMinutes, 1, 1440);
 
@@ -25,6 +33,75 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
             TimeSpan.FromMinutes(minutes));
 
         Console.WriteLine($"[TorrServer] Планировщик запущен: {minutes} мин.");
+        Console.WriteLine("[TorrServer] Обработчик удаления элементов Emby подключён.");
+    }
+
+    private void OnItemAdded(object? sender, ItemChangeEventArgs e)
+    {
+        try
+        {
+            var plugin = TorrServerPlugin.Instance;
+            var item = e.Item;
+
+            if (plugin is null ||
+                item is null ||
+                item.IsVirtualItem ||
+                string.IsNullOrWhiteSpace(item.Path))
+                return;
+
+            var store = new EmbyRemovalStore(
+                Path.Combine(plugin.DataFolderPath, "removed-items.json"));
+
+            var cleared = store.ClearRemovedPath(
+                item.Path,
+                item is MediaBrowser.Controller.Entities.Folder,
+                plugin.Configuration.FilmsPath,
+                plugin.Configuration.SeriesPath);
+
+            if (cleared > 0)
+            {
+                Console.WriteLine(
+                    $"[TorrServer] Повторное добавление Emby: снято блокировок {cleared}: {item.Path}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(
+                $"[TorrServer] Не удалось снять блокировку повторно добавленного элемента: {ex}");
+        }
+    }
+
+    private void OnItemRemoved(object? sender, ItemChangeEventArgs e)
+    {
+        try
+        {
+            var plugin = TorrServerPlugin.Instance;
+            var item = e.Item;
+
+            if (plugin is null ||
+                item is null ||
+                item.IsVirtualItem ||
+                string.IsNullOrWhiteSpace(item.Path))
+                return;
+
+            var store = new EmbyRemovalStore(
+                Path.Combine(plugin.DataFolderPath, "removed-items.json"));
+
+            if (store.Enqueue(
+                item.Path,
+                item is MediaBrowser.Controller.Entities.Folder,
+                plugin.Configuration.FilmsPath,
+                plugin.Configuration.SeriesPath))
+            {
+                Console.WriteLine(
+                    $"[TorrServer] Emby сообщил об удалении: {item.Path}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(
+                $"[TorrServer] Не удалось записать удаление Emby в очередь: {ex}");
+        }
     }
 
     private void OnTimer(object? state)
@@ -56,22 +133,50 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                 return;
 
             var config = plugin.Configuration;
-
             if (!config.Enabled)
                 return;
 
-
             Directory.CreateDirectory(plugin.DataFolderPath);
 
+            var filmsManifest = Path.Combine(
+                plugin.DataFolderPath, "films-manifest.json");
+            var seriesManifest = Path.Combine(
+                plugin.DataFolderPath, "series-manifest.json");
+
             using var client = new TorrServerClient(config.TorrServerUrl);
+
+            var removalStore = new EmbyRemovalStore(
+                Path.Combine(plugin.DataFolderPath, "removed-items.json"));
+
+            // Сначала обрабатываем удаления, накопленные от Emby.
+            var removedCount = await removalStore.ProcessAsync(
+                config.FilmsPath,
+                config.SeriesPath,
+                filmsManifest,
+                seriesManifest,
+                client,
+                _stop.Token);
+
+            if (_stop.IsCancellationRequested)
+                return;
+
             var planner = new MediaPlanner();
             var result = await planner.BuildAsync(client, config, _stop.Token);
 
             if (_stop.IsCancellationRequested)
                 return;
 
-            var filmsManifest = Path.Combine(plugin.DataFolderPath, "films-manifest.json");
-            var seriesManifest = Path.Combine(plugin.DataFolderPath, "series-manifest.json");
+            // Удалённые Emby пути не должны попасть обратно в план.
+            var filtered = removalStore.FilterPlan(result);
+
+            if (result.Planned.Count == 0)
+            {
+                Console.WriteLine(
+                    $"[TorrServer] План пуст после фильтрации. " +
+                    $"Удалений Emby обработано: {removedCount}, " +
+                    $"путей исключено: {filtered}. Обычная синхронизация пропущена.");
+                return;
+            }
 
             var sync = StrmSyncService.Synchronize(
                 result,
@@ -80,11 +185,14 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                 filmsManifest,
                 seriesManifest);
 
-            await RefreshChangedItemsAsync(plugin, sync.ChangedPaths, _stop.Token);
+            await RefreshChangedItemsAsync(
+                plugin, sync.ChangedPaths, _stop.Token);
 
             Console.WriteLine(
                 $"[TorrServer] Готово. Создано: {sync.Created}, " +
-                $"обновлено: {sync.Updated}, пропущено: {sync.Skipped}.");
+                $"обновлено: {sync.Updated}, пропущено: {sync.Skipped}. " +
+                $"Удалений Emby обработано: {removedCount}, " +
+                $"путей исключено из плана: {filtered}.");
         }
         catch (OperationCanceledException)
         {
@@ -154,6 +262,15 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
 
     public void Dispose()
     {
+        var plugin = TorrServerPlugin.Instance;
+
+        if (_subscribed && plugin is not null)
+        {
+            plugin.LibraryManager.ItemRemoved -= OnItemRemoved;
+            plugin.LibraryManager.ItemAdded -= OnItemAdded;
+            _subscribed = false;
+        }
+
         using var callbackDone = new ManualResetEvent(false);
 
         _timer?.Dispose(callbackDone);

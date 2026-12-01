@@ -15,6 +15,7 @@ public sealed class StrmManifestEntry
     public string RelativePath { get; set; } = "";
     public string Url { get; set; } = "";
     public string Sha256 { get; set; } = "";
+    public string InfoHash { get; set; } = "";
 }
 
 public static class StrmManifestStore
@@ -23,6 +24,33 @@ public static class StrmManifestStore
     {
         WriteIndented = true
     };
+
+    public static string GetInfoHash(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return "";
+
+        var query = uri.Query.TrimStart('?').Split('&');
+
+        foreach (var item in query)
+        {
+            var pair = item.Split('=', 2);
+            if (pair.Length != 2 ||
+                !string.Equals(
+                    Uri.UnescapeDataString(pair[0]),
+                    "link",
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var hash = Uri.UnescapeDataString(pair[1]).Trim();
+
+            return hash.Length == 40 && hash.All(Uri.IsHexDigit)
+                ? hash.ToLowerInvariant()
+                : "";
+        }
+
+        return "";
+    }
 
     public static string ComputeSha256(string content)
     {
@@ -90,6 +118,12 @@ public static class StrmManifestStore
             throw new InvalidDataException("Пустой манифест TorrServer.");
 
         ValidateManifest(manifest);
+
+        foreach (var entry in manifest.Files)
+        {
+            if (string.IsNullOrWhiteSpace(entry.InfoHash))
+                entry.InfoHash = GetInfoHash(entry.Url);
+        }
 
         return manifest;
     }

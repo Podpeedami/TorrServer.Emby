@@ -356,13 +356,15 @@ public static class StrmUpdater
             {
                 RelativePath = relativePath,
                 Url = url,
-                Sha256 = hash
+                Sha256 = hash,
+                InfoHash = StrmManifestStore.GetInfoHash(url)
             });
         }
         else
         {
             existingEntry.Url = url;
             existingEntry.Sha256 = hash;
+            existingEntry.InfoHash = StrmManifestStore.GetInfoHash(url);
         }
 
         return new StrmUpdateResult(
