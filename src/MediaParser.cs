@@ -41,6 +41,8 @@ public static class MediaParser
         (@"форт[ ._-]*боярд|fort[ ._-]*boyard", "Форт Боярд"),
         (@"маша[ ._-]*и[ ._-]*медвед|masha[ ._-]*i[ ._-]*medved", "Маша и Медведь"),
         (@"винодел", "Виноделы"),
+        (@"blade[ ._-]*runner[ ._-]*2099|бегущий[ ._-]*по[ ._-]*лезвию[ ._-]*2099", "Бегущий по лезвию 2099"),
+        (@"rings[ ._-]*of[ ._-]*power|властелин[ ._-]*колец.*кольца[ ._-]*власти", "Властелин колец — Кольца власти"),
         (@"alien[ ._-]*earth", "Alien Earth")
     };
 
@@ -129,6 +131,37 @@ public static class MediaParser
         return null;
     }
 
+    public static string CleanShowTitle(string value)
+    {
+        var name = value ?? "";
+
+        // Оставляем только основное название до уточнений в скобках.
+        var qualifier = name.IndexOf('(');
+        if (qualifier >= 0)
+            name = name[..qualifier];
+
+        // Удаляем год и следующие за ним сведения о релизе.
+        name = Regex.Replace(name,
+            @"\s*(?:[/|]\s*)?(?:19|20)\d{2}\b.*$", "",
+            RegexOptions.IgnoreCase);
+
+        // Удаляем обозначения сезона и серии.
+        name = Regex.Replace(name,
+            @"[ ._:/-]*(?:S\d{1,2}(?:[ ._-]*E\d{1,3})?|\d{1,2}x\d{1,3}|с[еe]зон\s*\d{1,2}|season\s*\d{1,2}|с[еe]р(?:ия|ии|ий)\b).*$",
+            "", RegexOptions.IgnoreCase);
+
+        // Удаляем хвостовые квадратные скобки и обозначения релиз-групп.
+        name = Regex.Replace(name, @"\s*\[[^\]]*\]\s*$", "");
+        name = Regex.Replace(name,
+            @"\s*[-–—]\s*(?:LostFilm(?:\.TV)?|HDrezka)\s*$",
+            "", RegexOptions.IgnoreCase);
+
+        name = Regex.Replace(name, @"[._]+", " ");
+        name = Regex.Replace(name, @"\s+", " ").Trim(' ', '.', '_', '-');
+
+        return name;
+    }
+
     public static string? ShowTitle(string torrentTitle, IEnumerable<string> filenames)
     {
         var name = KnownShow(torrentTitle);
@@ -147,23 +180,44 @@ public static class MediaParser
 
     public static string MovieTitle(string filename, string torrentTitle)
     {
-        if (Regex.IsMatch(
-            filename + " " + torrentTitle,
+        if (Regex.IsMatch(filename + " " + torrentTitle,
             @"заклятие[ ._-]*2|conjuring[ ._-]*2",
             RegexOptions.IgnoreCase))
-        {
             return "Заклятие 2 (2016)";
-        }
 
         var name = Clean(filename);
-        name = Regex.Replace(
-            name,
-            @"[ ._-]+\(?(?:WEB-DL|WEBRip|BDRip|BluRay|HDRip|DVDRip|2160p|1080p|720p|480p)\)?.*$",
-            "",
-            RegexOptions.IgnoreCase);
+
+        // Удаляем квадратные скобки с техническими данными и метаданными.
+        name = Regex.Replace(name, @"\s*\[[^\]]*\]", "");
+
+        // Запоминаем, был ли год выпуска в скобках.
+        var hasParenthesizedYear = Regex.IsMatch(name, @"\((?:19|20)\d{2}\)");
+        name = Regex.Replace(name, @"\s*\((?:19|20)\d{2}\)", "");
+
+        // Год перед техническими тегами удаляем, только если года в скобках не было.
+        if (!hasParenthesizedYear)
+            name = Regex.Replace(name, @"[ ._-]+(?:19|20)\d{2}(?=[ ._-]+(?:WEB[- .]?DL|WEBRip|BDRip|BluRay|HDRip|DVDRip|2160p|1080p|720p|480p|H\.?264|x264|x265|HEVC|AVC|AAC|DTS|HDR10?|10bit|8bit)\b).*?$", "", RegexOptions.IgnoreCase);
+        // Удаляем технические характеристики и всё после них.
+        name = Regex.Replace(name,
+            @"(?:^|[\s._-])(?:WEB[- .]?DL|WEBRip|BDRip|BluRay|HDRip|DVDRip|2160p|1080p|720p|480p|H\.?264|x264|x265|HEVC|AVC|AAC|DTS|HDR10?|10bit|8bit)\b.*$",
+            "", RegexOptions.IgnoreCase);
+
+        // Удаляем хвостовые пояснения в круглых скобках.
+        for (var i = 0; i < 8; i++)
+        {
+            var cleaned = Regex.Replace(name, @"\s*\([^)]*\)\s*$", "");
+            if (cleaned == name)
+                break;
+            name = cleaned;
+        }
+
+        // Удаляем релиз-группы.
+        name = Regex.Replace(name,
+            @"\s*[-–—]\s*(?:LostFilm(?:\.TV)?|HDrezka)\s*$",
+            "", RegexOptions.IgnoreCase);
 
         name = Regex.Replace(name, @"[._]+", " ");
-        name = Regex.Replace(name, @"\s+", " ").Trim(' ', '_', '-');
+        name = Regex.Replace(name, @"\s+", " ").Trim(' ', '.', '_', '-');
 
         if (string.IsNullOrWhiteSpace(name) || Regex.IsMatch(name, @"^\d+$"))
             name = Clean(torrentTitle);

@@ -1,4 +1,5 @@
 using System.Threading;
+using MediaBrowser.Controller.Providers;
 
 namespace TorrServer.Emby;
 
@@ -59,6 +60,7 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
             if (!config.Enabled)
                 return;
 
+
             Directory.CreateDirectory(plugin.DataFolderPath);
 
             using var client = new TorrServerClient(config.TorrServerUrl);
@@ -78,6 +80,8 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                 filmsManifest,
                 seriesManifest);
 
+            await RefreshChangedItemsAsync(plugin, sync.ChangedPaths, _stop.Token);
+
             Console.WriteLine(
                 $"[TorrServer] Готово. Создано: {sync.Created}, " +
                 $"обновлено: {sync.Updated}, пропущено: {sync.Skipped}.");
@@ -94,6 +98,58 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
         {
             _running.Release();
         }
+    }
+
+    private static async Task RefreshChangedItemsAsync(
+        TorrServerPlugin plugin,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        var refreshed = 0;
+        var notFound = 0;
+        var failed = 0;
+
+        foreach (var path in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                var item = plugin.LibraryManager.FindByPath(
+                    path, false, cancellationToken);
+
+                if (item is null)
+                {
+                    notFound++;
+                    continue;
+                }
+
+                var options = new MetadataRefreshOptions(plugin.FileSystem)
+                {
+                    MetadataRefreshMode = MetadataRefreshMode.Default,
+                    Recursive = false
+                };
+
+                await plugin.ProviderManager.RefreshFullItem(
+                    item, options, cancellationToken);
+
+                refreshed++;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine(
+                    $"[TorrServer] Ошибка обновления метаданных '{path}': {ex.Message}");
+            }
+        }
+
+        Console.WriteLine(
+            $"[TorrServer] Метаданные Emby: обновлено {refreshed}, " +
+            $"не найдено в библиотеке {notFound}, ошибок {failed}.");
     }
 
     public void Dispose()

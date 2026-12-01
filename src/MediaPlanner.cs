@@ -100,24 +100,14 @@ public sealed class MediaPlanner
             var explicitSeries =
                 show != null ||
                 Regex.IsMatch(title,
-                    @"\bсезон\b|\bseason\b|\d+\s*сер(?:ии|ий)\s+из\s+\d+",
+                    @"\bс[еe]зон\b|\bseason\b|\d+\s*с[еe]р(?:ии|ий)\s+из\s+\d+",
                     RegexOptions.IgnoreCase);
 
-            if (show == null && (hasSxe || titleEpisode.HasValue))
+            if (show == null && (hasSxe || titleEpisode.HasValue || explicitSeries))
             {
-                var baseTitle = Regex.Replace(
-                    title,
-                    @"[ ._-]*S\d{1,2}[ ._-]*E\d{1,3}.*$",
-                    "",
-                    RegexOptions.IgnoreCase);
-
-                baseTitle = Regex.Replace(
-                    baseTitle,
-                    @"[ ._-]*S\d{1,2}\b.*$",
-                    "",
-                    RegexOptions.IgnoreCase);
-
-                show = MediaParser.Safe(MediaParser.Clean(baseTitle));
+                var cleanedTitle = MediaParser.CleanShowTitle(title);
+                if (!string.IsNullOrWhiteSpace(cleanedTitle))
+                    show = MediaParser.Safe(cleanedTitle);
             }
 
             var isSeries = show != null &&
@@ -216,14 +206,22 @@ public sealed class MediaPlanner
                               "Неоднозначный сериал"));
                           continue;
                       }
-                    var episodeName =
-                        $"{show} - S{season:00}E{number:00}";
+                    var episodeCode = $"S{season:00}E{number:00}";
+                    var safeShow = MediaParser.Safe(show!);
+                    var safeEpisodeTitle = MediaParser.Safe(show!);
+
+                    const int maxNameLength = 150;
+                    var suffix = $" - {episodeCode}";
+                    if (safeEpisodeTitle.Length > maxNameLength - suffix.Length)
+                        safeEpisodeTitle = safeEpisodeTitle[..(maxNameLength - suffix.Length)];
+
+                    var episodeName = safeEpisodeTitle.TrimEnd(' ', '.', '-') + suffix;
 
                     var path = Path.Combine(
                         config.SeriesPath,
-                        MediaParser.Safe(show!),
+                        safeShow,
                         $"Season {season:00}",
-                        MediaParser.Safe(episodeName) + ".strm");
+                        episodeName + ".strm");
 
                     AddPlanned(result, path, new ParsedMediaFile(
                         file.Name, file.Url, hash, title));

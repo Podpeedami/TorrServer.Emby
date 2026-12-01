@@ -3,7 +3,8 @@ namespace TorrServer.Emby;
 public sealed record StrmSyncResult(
     int Created,
     int Updated,
-    int Skipped);
+    int Skipped,
+    IReadOnlyList<string> ChangedPaths);
 
 public static class StrmSyncService
 {
@@ -37,10 +38,14 @@ public static class StrmSyncService
                 $"Неоднозначные файлы: {result.Ambiguous.Count}. Запись отменена.");
 
         var conflicts = MediaPlanner.FindConflicts(result);
-
         if (conflicts.Count > 0)
+        {
+            var details = conflicts.Select(path =>
+                $"{path} <= " + string.Join(" | ", result.Planned[path].Select(x =>
+                    $"torrent='{x.TorrentTitle}', file='{x.Name}', hash='{x.Hash}'")));
             throw new InvalidDataException(
-                $"Конфликты путей: {conflicts.Count}. Запись отменена.");
+                $"Конфликты путей: {conflicts.Count}: {string.Join("; ", details)}. Запись отменена.");
+        }
 
         if (result.Planned.Count == 0)
             throw new InvalidDataException(
@@ -188,6 +193,7 @@ public static class StrmSyncService
         // Все проверки завершены. Начинаем запись.
         var created = 0;
         var updated = 0;
+        var changedPaths = new List<string>(writes.Count);
 
         foreach (var write in writes)
         {
@@ -201,6 +207,9 @@ public static class StrmSyncService
             StrmManifestStore.Save(
                 write.ManifestPath,
                 write.Manifest);
+
+            changedPaths.Add(Path.GetFullPath(
+                Path.Combine(write.Root, write.RelativePath)));
 
             if (resultItem.Action == StrmUpdateAction.Created)
                 created++;
@@ -221,7 +230,11 @@ public static class StrmSyncService
             StrmManifestStore.Save(seriesManifest, seriesData);
         }
 
-        return new StrmSyncResult(created, updated, result.Planned.Count - writes.Count);
+        return new StrmSyncResult(
+            created,
+            updated,
+            result.Planned.Count - writes.Count,
+            changedPaths);
     }
 
     private static bool SamePath(string first, string second)
