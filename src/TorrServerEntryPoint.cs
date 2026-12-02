@@ -9,6 +9,7 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
     private readonly SemaphoreSlim _running = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private readonly object _taskLock = new();
+    private readonly HashSet<string> _pendingMetadataRefresh = new(StringComparer.Ordinal);
     private Timer? _timer;
     private Task? _activeTask;
     private bool _subscribed;
@@ -171,6 +172,9 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
 
             if (result.Planned.Count == 0)
             {
+                await RefreshChangedItemsAsync(
+                    plugin, Array.Empty<string>(), _stop.Token);
+
                 Console.WriteLine(
                     $"[TorrServer] План пуст после фильтрации. " +
                     $"Удалений Emby обработано: {removedCount}, " +
@@ -208,16 +212,22 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
         }
     }
 
-    private static async Task RefreshChangedItemsAsync(
+    private async Task RefreshChangedItemsAsync(
         TorrServerPlugin plugin,
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken)
     {
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                _pendingMetadataRefresh.Add(path);
+        }
+
         var refreshed = 0;
         var notFound = 0;
         var failed = 0;
 
-        foreach (var path in paths)
+        foreach (var path in _pendingMetadataRefresh.ToArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -228,19 +238,73 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
 
                 if (item is null)
                 {
-                    notFound++;
-                    continue;
+                    var matches = plugin.LibraryManager.GetItemList(
+                        new MediaBrowser.Controller.Entities.InternalItemsQuery
+                        {
+                            Path = path,
+                            PathIgnoreCase = false
+                        },
+                        cancellationToken);
+
+                    Console.WriteLine(
+                        $"[TorrServer] Поиск по Path: '{path}', найдено: {matches.Length}");
+
+                    if (matches.Length == 1)
+                        item = matches[0];
+
+                    if (item is null)
+                    {
+                        var directory = System.IO.Path.GetDirectoryName(path);
+
+                        if (!string.IsNullOrEmpty(directory))
+                        {
+                            var nearby = plugin.LibraryManager.GetItemList(
+                                new MediaBrowser.Controller.Entities.InternalItemsQuery
+                                {
+                                    PathStartsWith = directory,
+                                    PathIgnoreCase = true,
+                                    Limit = 1000
+                                },
+                                cancellationToken);
+
+                            foreach (var candidate in nearby)
+                            {
+                                if (string.Equals(
+                                    candidate.Path,
+                                    path,
+                                    StringComparison.Ordinal))
+                                {
+                                    item = candidate;
+                                    break;
+                                }
+                            }
+
+                            Console.WriteLine(
+                                $"[TorrServer] Поиск по каталогу '{directory}': " +
+                                $"элементов {nearby.Length}, точное совпадение: " +
+                                $"{(item is null ? "нет" : item.GetType().Name)}");
+                        }
+                    }
+
+                    if (item is null)
+                    {
+                        notFound++;
+                        continue;
+                    }
                 }
 
                 var options = new MetadataRefreshOptions(plugin.FileSystem)
                 {
-                    MetadataRefreshMode = MetadataRefreshMode.Default,
+                    MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                    EnableRemoteContentProbe = true,
+                    ForceSave = true,
                     Recursive = false
                 };
 
                 await plugin.ProviderManager.RefreshFullItem(
                     item, options, cancellationToken);
 
+                _pendingMetadataRefresh.Remove(path);
                 refreshed++;
             }
             catch (OperationCanceledException)
