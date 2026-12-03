@@ -1,6 +1,7 @@
 using System.Threading;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
 
 namespace TorrServer.Emby;
 
@@ -189,8 +190,12 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                 filmsManifest,
                 seriesManifest);
 
+            var pathsToRefresh = new HashSet<string>(
+                result.Planned.Keys, StringComparer.Ordinal);
+            pathsToRefresh.UnionWith(sync.ChangedPaths);
+
             await RefreshChangedItemsAsync(
-                plugin, sync.ChangedPaths, _stop.Token);
+                plugin, pathsToRefresh.ToArray(), _stop.Token);
 
             Console.WriteLine(
                 $"[TorrServer] Готово. Создано: {sync.Created}, " +
@@ -293,6 +298,24 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                     }
                 }
 
+                var streams = item.GetMediaStreams(cancellationToken);
+                var hasVideo = streams.Any(stream =>
+                    stream.Type == MediaStreamType.Video &&
+                    stream.Width.GetValueOrDefault() > 0 &&
+                    stream.Height.GetValueOrDefault() > 0);
+
+                var metadataComplete =
+                    item.Size > 0 &&
+                    item.RunTimeTicks > 0 &&
+                    !string.IsNullOrWhiteSpace(item.Container) &&
+                    hasVideo;
+
+                if (metadataComplete)
+                {
+                    _pendingMetadataRefresh.Remove(path);
+                    continue;
+                }
+
                 var options = new MetadataRefreshOptions(plugin.FileSystem)
                 {
                     MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
@@ -301,11 +324,41 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
                     Recursive = false
                 };
 
+                Console.WriteLine(
+                    $"[TorrServer] Диагностика Episode: Type={item.GetType().Name}; " +
+                    $"Id={item.InternalId}; Path='{item.Path}'; " +
+                    $"IsShortcut={item.IsShortcut}; IsCompleteMedia={item.IsCompleteMedia}; " +
+                    $"IsFileProtocol={item.IsFileProtocol}; PathProtocol={item.PathProtocol}; " +
+                    $"IsPlaceHolder={item.IsPlaceHolder}; Size={item.Size}; " +
+                    $"RunTimeTicks={item.RunTimeTicks}; Container='{item.Container}'");
+
                 await plugin.ProviderManager.RefreshFullItem(
                     item, options, cancellationToken);
 
-                _pendingMetadataRefresh.Remove(path);
-                refreshed++;
+                streams = item.GetMediaStreams(cancellationToken);
+                hasVideo = streams.Any(stream =>
+                    stream.Type == MediaStreamType.Video &&
+                    stream.Width.GetValueOrDefault() > 0 &&
+                    stream.Height.GetValueOrDefault() > 0);
+
+                metadataComplete =
+                    item.Size > 0 &&
+                    item.RunTimeTicks > 0 &&
+                    !string.IsNullOrWhiteSpace(item.Container) &&
+                    hasVideo;
+
+                if (metadataComplete)
+                {
+                    _pendingMetadataRefresh.Remove(path);
+                    refreshed++;
+                }
+                else
+                {
+                    Console.WriteLine(
+                        $"[TorrServer] Метаданные неполные после probe: '{path}'; " +
+                        $"Size={item.Size}; RunTimeTicks={item.RunTimeTicks}; " +
+                        $"Container='{item.Container}'; Video={hasVideo}");
+                }
             }
             catch (OperationCanceledException)
             {
