@@ -7,6 +7,8 @@ namespace TorrServer.Emby;
 
 public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServerEntryPoint
 {
+    public static TorrServerEntryPoint? Instance { get; private set; }
+
     private readonly SemaphoreSlim _running = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private readonly object _taskLock = new();
@@ -20,6 +22,7 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
         var plugin = TorrServerPlugin.Instance
             ?? throw new InvalidOperationException("TorrServerPlugin не инициализирован.");
 
+        Instance = this;
         Directory.CreateDirectory(plugin.DataFolderPath);
 
         plugin.LibraryManager.ItemRemoved += OnItemRemoved;
@@ -108,15 +111,24 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
 
     private void OnTimer(object? state)
     {
+        TryStartSynchronization();
+    }
+
+    public string TryStartSynchronization()
+    {
         lock (_taskLock)
         {
-            if (_stop.IsCancellationRequested)
-                return;
+            if (_stop.IsCancellationRequested || TorrServerPlugin.Instance is null)
+                return "Unavailable";
+
+            if (!TorrServerPlugin.Instance.Configuration.Enabled)
+                return "Disabled";
 
             if (_activeTask is { IsCompleted: false })
-                return;
+                return "AlreadyRunning";
 
             _activeTask = SynchronizeAsync();
+            return "Started";
         }
     }
 
@@ -406,6 +418,9 @@ public sealed class TorrServerEntryPoint : MediaBrowser.Controller.Plugins.IServ
         catch (OperationCanceledException)
         {
         }
+
+        if (ReferenceEquals(Instance, this))
+            Instance = null;
 
         _stop.Dispose();
         _running.Dispose();

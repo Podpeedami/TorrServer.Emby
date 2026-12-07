@@ -41,5 +41,25 @@ define([], function () {
                 Dashboard.hideLoadingMsg();
             });
         });
+
+        page.querySelector("#SyncNow").addEventListener("click", function () {
+            const button = page.querySelector("#SyncNow");
+            const status = page.querySelector("#SyncNowStatus");
+
+            button.disabled = true;
+            status.textContent = "Отправка запроса...";
+
+            ApiClient.ajax({
+                type: "POST",
+                url: ApiClient.getUrl("TorrServer/Sync")
+            }).then(function (response) {
+                status.textContent = response.Message || "Запрос обработан.";
+            }).catch(function (error) {
+                console.error("TorrServer: ошибка ручной синхронизации", error);
+                status.textContent = "Не удалось отправить запрос на синхронизацию.";
+            }).finally(function () {
+                button.disabled = false;
+            });
+        });
     };
 });
